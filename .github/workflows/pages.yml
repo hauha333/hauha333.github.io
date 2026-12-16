@@ -1,0 +1,73 @@
+name: GitHub Pages
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: school-pages
+  cancel-in-progress: false
+
+jobs:
+  schedule:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    permissions:
+      contents: write
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Check the pupil PDF and verify the extracted files
+        id: update
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check 'PyMuPDF==2.2' 'Pillow==13.0.0'
+          python .github/timetable.py
+          git add -- docs/api/schedule.json docs/schedules
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Оновити розклад груп'
+            git push origin HEAD:main
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python .github/timetable.py --verify
+          fi
+
+  publish:
+    needs: schedule
+    if: always() && (github.event_name == 'push' || (needs.schedule.result == 'success' && (needs.schedule.outputs.changed == 'true' || github.event_name == 'workflow_dispatch')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+      - name: Publish the verified website
+        id: deploy
+        uses: actions/deploy-pages@v4
